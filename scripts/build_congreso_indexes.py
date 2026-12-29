@@ -79,6 +79,12 @@ def load_json(path: Path) -> Any | None:
 
 
 def write_json(path: Path, payload: Any) -> None:
+    previous = load_json(path)
+    if isinstance(payload, dict) and isinstance(previous, dict):
+        if {k: v for k, v in previous.items() if k != "generated_at"} == {
+            k: v for k, v in payload.items() if k != "generated_at"
+        }:
+            return
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False, indent=2, sort_keys=True)

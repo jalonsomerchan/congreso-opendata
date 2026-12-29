@@ -19,22 +19,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import unquote, urljoin, urlsplit
-from urllib.request import Request, urlopen
+from urllib.parse import unquote, urlsplit
+from urllib.request import Request
+
+from congreso_http import DEFAULT_USER_AGENT, InvalidSource, fetch, official_links, stop_downloads, validate_json, validate_resource
 
 SOURCE_PAGE = "https://www.congreso.es/es/opendata/diputados"
 OUT_DIR = Path("data/congreso/diputados")
 INDEX_FILE = OUT_DIR / "index.json"
 LATEST_FILE = OUT_DIR / "latest.json"
 
-DEFAULT_USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
-)
 USER_AGENT = os.getenv("CONGRESO_USER_AGENT", DEFAULT_USER_AGENT)
 TIMEOUT_SECONDS = 45
 
-HREF_RE = re.compile(r"href=[\'\"](?P<href>[^\'\"]+)[\'\"]", re.IGNORECASE)
 DEPUTIES_URL_RE = re.compile(
     r"/opendata/diputados/(?P<filename>[^/?#]+\.json)",
     re.IGNORECASE,
@@ -56,8 +53,6 @@ def request_headers(accept: str, referer: str | None = None) -> dict[str, str]:
         "Accept-Language": "es-ES,es;q=0.9,en;q=0.7",
         "Cache-Control": "no-cache",
         "Pragma": "no-cache",
-        "DNT": "1",
-        "Upgrade-Insecure-Requests": "1",
     }
     if referer:
         headers["Referer"] = referer
@@ -72,10 +67,7 @@ def fetch_text(url: str, *, accept: str | None = None, referer: str | None = Non
             referer,
         ),
     )
-    with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-        raw = response.read()
-        charset = response.headers.get_content_charset() or "utf-8"
-        return raw.decode(charset, errors="replace")
+    return fetch(request, timeout=TIMEOUT_SECONDS)
 
 
 def fetch_json(url: str) -> Any:
@@ -84,7 +76,7 @@ def fetch_json(url: str) -> Any:
         accept="application/json,text/plain,*/*;q=0.8",
         referer=SOURCE_PAGE,
     ).lstrip("\ufeff")
-    return json.loads(text)
+    return validate_json(text)
 
 
 def load_index() -> dict[str, Any]:
@@ -123,8 +115,7 @@ def discover_json_links() -> list[str]:
     html = fetch_text(SOURCE_PAGE, referer="https://www.congreso.es/")
     links: set[str] = set()
 
-    for match in HREF_RE.finditer(html):
-        href = urljoin(SOURCE_PAGE, match.group("href"))
+    for href in official_links(html, SOURCE_PAGE):
         parsed = urlsplit(href)
         path = parsed.path.lower()
         if path.endswith(".json") and "/opendata/diputados/" in path:
@@ -208,36 +199,6 @@ def save_dataset(url: str, info: dict[str, str], official_payload: Any, content_
     }
 
 
-def write_empty_discovery_index_if_needed(index: dict[str, Any], discovered_links: int) -> bool:
-    if INDEX_FILE.exists():
-        return False
-
-    generated_at = utc_now()
-    index["source"] = SOURCE_PAGE
-    index["generated_at"] = generated_at
-    index["total_datasets"] = 0
-    index["last_run"] = {
-        "checked_at": generated_at,
-        "discovered_links": discovered_links,
-        "changed_datasets": 0,
-        "note": (
-            "La página de diputados no expuso enlaces JSON en esta ejecución. "
-            "El crawler seguirá comprobándolo en cada run."
-        ),
-    }
-    write_json(INDEX_FILE, index)
-    write_json(
-        LATEST_FILE,
-        {
-            "generated_at": generated_at,
-            "source": SOURCE_PAGE,
-            "changed_datasets": [],
-            "discovered_links": discovered_links,
-        },
-    )
-    return True
-
-
 def main() -> int:
     max_new_datasets = as_int_env("MAX_NEW_DEPUTIES", 0)
     index = load_index()
@@ -245,11 +206,16 @@ def main() -> int:
 
     try:
         links = discover_json_links()
-    except (HTTPError, URLError, TimeoutError) as exc:
+    except (HTTPError, URLError, TimeoutError, InvalidSource) as exc:
         print(f"No se pudo leer la página de diputados: {exc}", file=sys.stderr)
         return 1
 
+    if not links:
+        print("No se descubrieron enlaces oficiales. Posible cambio de página o respuesta inválida; se conservan los datos existentes.", file=sys.stderr)
+        return 1
+
     changed_records: list[dict[str, Any]] = []
+    failed_downloads = 0
 
     for url in links:
         info = parse_deputies_url(url)
@@ -261,8 +227,12 @@ def main() -> int:
 
         try:
             official_payload = fetch_json(url)
-        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
+        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, InvalidSource) as exc:
             print(f"No se pudo descargar {url}: {exc}", file=sys.stderr)
+            failed_downloads += 1
+            if stop_downloads(exc):
+                print("Acceso restringido o límite del proveedor: se detienen las descargas de este bloque.", file=sys.stderr)
+                break
             continue
 
         content_hash = payload_hash(official_payload)
@@ -288,10 +258,6 @@ def main() -> int:
         changed_records.append(record)
         print(f"Guardado dataset de diputados: {dataset_id}")
 
-    wrote_empty_index = False
-    if not links:
-        wrote_empty_index = write_empty_discovery_index_if_needed(index, len(links))
-
     if changed_records:
         sorted_datasets = dict(sorted(datasets.items()))
         index["datasets"] = sorted_datasets
@@ -316,9 +282,8 @@ def main() -> int:
 
     print(f"Enlaces descubiertos: {len(links)}")
     print(f"Datasets nuevos o actualizados: {len(changed_records)}")
-    if wrote_empty_index:
-        print("Creado índice inicial sin datasets estáticos de diputados")
-    return 0
+    print(f"Descargas fallidas: {failed_downloads}")
+    return 1 if failed_downloads else 0
 
 
 if __name__ == "__main__":

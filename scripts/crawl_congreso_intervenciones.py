@@ -19,23 +19,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import unquote, urljoin, urlsplit
-from urllib.request import Request, urlopen
+from urllib.parse import unquote, urlsplit
+from urllib.request import Request
+
+from congreso_http import DEFAULT_USER_AGENT, InvalidSource, fetch, official_links, stop_downloads, validate_json, validate_resource
 
 SOURCE_PAGE = "https://www.congreso.es/es/busqueda-de-intervenciones"
 OUT_DIR = Path("data/congreso/intervenciones")
 INDEX_FILE = OUT_DIR / "index.json"
 LATEST_FILE = OUT_DIR / "latest.json"
 
-DEFAULT_USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
-)
 USER_AGENT = os.getenv("CONGRESO_USER_AGENT", DEFAULT_USER_AGENT)
 TIMEOUT_SECONDS = 45
 RESOURCE_EXTENSIONS = {".json", ".csv", ".xml"}
 
-HREF_RE = re.compile(r"href=[\'\"](?P<href>[^\'\"]+)[\'\"]", re.IGNORECASE)
 EXPORT_NAME_RE = re.compile(
     r"^(?P<name>.+?)__(?P<timestamp>\d{14})(?P<extension>\.[a-z0-9]+)$",
     re.IGNORECASE,
@@ -53,8 +50,6 @@ def request_headers(accept: str, referer: str | None = None) -> dict[str, str]:
         "Accept-Language": "es-ES,es;q=0.9,en;q=0.7",
         "Cache-Control": "no-cache",
         "Pragma": "no-cache",
-        "DNT": "1",
-        "Upgrade-Insecure-Requests": "1",
     }
     if referer:
         headers["Referer"] = referer
@@ -69,10 +64,7 @@ def fetch_text(url: str, *, accept: str | None = None, referer: str | None = Non
             referer,
         ),
     )
-    with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-        raw = response.read()
-        charset = response.headers.get_content_charset() or "utf-8"
-        return raw.decode(charset, errors="replace")
+    return fetch(request, timeout=TIMEOUT_SECONDS)
 
 
 def load_index() -> dict[str, Any]:
@@ -126,15 +118,21 @@ def looks_like_interventions_resource(url: str) -> bool:
     if "intervencion" in lower_url or "intervenciones" in lower_url:
         return True
 
-    return "/opendata/" in lower_url and "busqueda-de-intervenciones" not in lower_url
+    return False
 
 
 def discover_resource_links() -> list[str]:
     html = fetch_text(SOURCE_PAGE, referer="https://www.congreso.es/")
-    links: set[str] = set(parse_extra_urls())
+    links: set[str] = set()
+    for url in parse_extra_urls():
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.netloc != urlsplit(SOURCE_PAGE).netloc:
+            raise InvalidSource("INTERVENCIONES_EXTRA_URLS debe contener URLs HTTPS oficiales del Congreso")
+        if Path(unquote(parsed.path)).suffix.lower() not in RESOURCE_EXTENSIONS:
+            raise InvalidSource("INTERVENCIONES_EXTRA_URLS debe contener recursos JSON, CSV o XML")
+        links.add(url)
 
-    for match in HREF_RE.finditer(html):
-        href = urljoin(SOURCE_PAGE, match.group("href"))
+    for href in official_links(html, SOURCE_PAGE):
         if looks_like_interventions_resource(href):
             links.add(href)
 
@@ -198,9 +196,9 @@ def decode_resource(url: str, extension: str) -> tuple[Any, str, str]:
     content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     if extension == "json":
-        return json.loads(text), "json", content_hash
+        return validate_json(text), "json", content_hash
 
-    return text, extension, content_hash
+    return validate_resource(text, extension), extension, content_hash
 
 
 def save_resource(url: str, info: dict[str, str], payload: Any, payload_format: str, content_hash: str) -> dict[str, Any]:
@@ -242,36 +240,6 @@ def save_resource(url: str, info: dict[str, str], payload: Any, payload_format: 
     }
 
 
-def write_empty_discovery_index_if_needed(index: dict[str, Any], discovered_links: int) -> bool:
-    if INDEX_FILE.exists():
-        return False
-
-    generated_at = utc_now()
-    index["source"] = SOURCE_PAGE
-    index["generated_at"] = generated_at
-    index["total_resources"] = 0
-    index["last_run"] = {
-        "checked_at": generated_at,
-        "discovered_links": discovered_links,
-        "changed_resources": 0,
-        "note": (
-            "La página de intervenciones no expuso enlaces estáticos OpenData "
-            "en esta ejecución. El crawler seguirá comprobándolo en cada run."
-        ),
-    }
-    write_json(INDEX_FILE, index)
-    write_json(
-        LATEST_FILE,
-        {
-            "generated_at": generated_at,
-            "source": SOURCE_PAGE,
-            "changed_resources": [],
-            "discovered_links": discovered_links,
-        },
-    )
-    return True
-
-
 def main() -> int:
     max_new_resources = as_int_env("MAX_NEW_INTERVENTIONS", 0)
     index = load_index()
@@ -279,11 +247,16 @@ def main() -> int:
 
     try:
         links = discover_resource_links()
-    except (HTTPError, URLError, TimeoutError) as exc:
+    except (HTTPError, URLError, TimeoutError, InvalidSource) as exc:
         print(f"No se pudo leer la página de intervenciones: {exc}", file=sys.stderr)
         return 1
 
+    if not links:
+        print("No se descubrieron enlaces oficiales. Posible cambio de página o respuesta inválida; se conservan los datos existentes.", file=sys.stderr)
+        return 1
+
     changed_records: list[dict[str, Any]] = []
+    failed_downloads = 0
 
     for url in links:
         info = parse_resource_url(url)
@@ -295,8 +268,12 @@ def main() -> int:
 
         try:
             payload, payload_format, content_hash = decode_resource(url, info["extension"])
-        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
+        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, InvalidSource) as exc:
             print(f"No se pudo descargar {url}: {exc}", file=sys.stderr)
+            failed_downloads += 1
+            if stop_downloads(exc):
+                print("Acceso restringido o límite del proveedor: se detienen las descargas de este bloque.", file=sys.stderr)
+                break
             continue
 
         output_path = Path(info["path"])
@@ -322,10 +299,6 @@ def main() -> int:
         changed_records.append(record)
         print(f"Guardado recurso de intervenciones: {resource_id}")
 
-    wrote_empty_index = False
-    if not links:
-        wrote_empty_index = write_empty_discovery_index_if_needed(index, len(links))
-
     if changed_records:
         sorted_resources = dict(sorted(resources.items()))
         index["resources"] = sorted_resources
@@ -350,9 +323,8 @@ def main() -> int:
 
     print(f"Enlaces descubiertos: {len(links)}")
     print(f"Recursos nuevos o actualizados: {len(changed_records)}")
-    if wrote_empty_index:
-        print("Creado índice inicial sin recursos estáticos de intervenciones")
-    return 0
+    print(f"Descargas fallidas: {failed_downloads}")
+    return 1 if failed_downloads else 0
 
 
 if __name__ == "__main__":

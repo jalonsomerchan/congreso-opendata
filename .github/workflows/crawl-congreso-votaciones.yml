@@ -35,17 +35,20 @@ on:
       - "scripts/crawl_congreso_intervenciones.py"
       - "scripts/crawl_congreso_diputados.py"
       - "scripts/build_congreso_indexes.py"
+      - "scripts/congreso_http.py"
+      - "tests/**"
 
 permissions:
   contents: write
 
 concurrency:
   group: crawl-congreso-opendata
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   crawl:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     env:
       MAX_NEW_VOTES: ${{ github.event.inputs.max_new_votes || '0' }}
@@ -65,16 +68,27 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -v
+
       - name: Crawl votaciones
+        id: votaciones
+        continue-on-error: true
         run: python scripts/crawl_congreso_votaciones.py
 
       - name: Crawl iniciativas
+        id: iniciativas
+        continue-on-error: true
         run: python scripts/crawl_congreso_iniciativas.py
 
       - name: Crawl intervenciones
+        id: intervenciones
+        continue-on-error: true
         run: python scripts/crawl_congreso_intervenciones.py
 
       - name: Crawl diputados
+        id: diputados
+        continue-on-error: true
         run: python scripts/crawl_congreso_diputados.py
 
       - name: Build grouped indexes
@@ -94,3 +108,27 @@ jobs:
           git commit -m "Actualizar datos Open Data del Congreso"
           git pull --rebase --autostash
           git push
+
+      - name: Report crawl status
+        if: always()
+        env:
+          VOTACIONES: ${{ steps.votaciones.outcome }}
+          INICIATIVAS: ${{ steps.iniciativas.outcome }}
+          INTERVENCIONES: ${{ steps.intervenciones.outcome }}
+          DIPUTADOS: ${{ steps.diputados.outcome }}
+        run: |
+          {
+            echo "## Estado de las fuentes"
+            echo "| Bloque | Resultado |"
+            echo "| --- | --- |"
+            echo "| Votaciones | $VOTACIONES |"
+            echo "| Iniciativas | $INICIATIVAS |"
+            echo "| Intervenciones | $INTERVENCIONES |"
+            echo "| Diputados | $DIPUTADOS |"
+            echo ""
+            echo "Los datos existentes se conservan cuando falla una fuente. Los cambios válidos se guardan aunque otro bloque falle."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$VOTACIONES" != success || "$INICIATIVAS" != success || "$INTERVENCIONES" != success || "$DIPUTADOS" != success ]]; then
+            echo "::error::Actualización incompleta: revisar los bloques fallidos."
+            exit 1
+          fi

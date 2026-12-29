@@ -103,7 +103,7 @@ La página funciona como buscador y no siempre expone enlaces OpenData estático
 
 - Descubre enlaces JSON, CSV o XML relacionados con intervenciones si aparecen en la página.
 - Los guarda como JSON normalizados con metadatos.
-- No rompe el workflow si no hay enlaces estáticos; crea un índice inicial y seguirá comprobándolo en cada ejecución.
+- Si no hay enlaces estáticos ni URLs oficiales configuradas, señala el bloque como pendiente de obtener recursos; no crea datos vacíos ni los considera una actualización correcta.
 - Permite añadir URLs concretas mediante `INTERVENCIONES_EXTRA_URLS` si el Congreso genera enlaces de exportación tras aplicar filtros en el navegador.
 
 Genera:
@@ -189,4 +189,17 @@ El workflow `.github/workflows/crawl-congreso-votaciones.yml` ejecuta todos los 
 - Cada 30 minutos con `schedule`.
 - En cada `push` que modifique los scripts o el propio workflow.
 
-Si se generan cambios en `data/congreso`, hace commit automático con el usuario `github-actions[bot]`.
+Si se generan cambios reales en `data/congreso`, hace commit automático con el usuario `github-actions[bot]`. Cada bloque ejecuta su captura independientemente; un fallo no impide intentar los demás ni guardar los datos válidos. El resumen de Actions indica cuál ha fallado y la ejecución termina en error si alguna fuente no se pudo verificar.
+
+### Fallos de las fuentes
+
+- HTTP 401/403: el servidor del Congreso no autoriza la petición. El crawler no reintenta ni intenta evitar esa restricción; deberá confirmarse una vía oficial de acceso automatizado.
+- HTTP 429, 408, 5xx transitorios y errores de conexión: hasta dos reintentos, con espera y respetando `Retry-After` (una espera larga se deja para la siguiente ejecución).
+- Sin enlaces o con contenido inválido: no se considera una captura correcta, y se conservan los datos existentes. Se distingue una descarga fallida de una comprobación válida sin cambios.
+- Los índices derivados conservan su fecha mientras su contenido no cambie.
+
+Pruebas automatizadas (sin descargar datos reales):
+
+```bash
+python -m unittest discover -s tests -v
+```
