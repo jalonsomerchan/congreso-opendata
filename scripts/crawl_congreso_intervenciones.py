@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Descubre y descarga recursos OpenData de intervenciones del Congreso.
 
-La pantalla de intervenciones funciona como buscador y no siempre expone enlaces
-estáticos en el HTML inicial. Este crawler recorre los enlaces de recursos
+La página oficial Open Data publica enlaces de exportación de intervenciones. Este crawler recorre los enlaces de recursos
 OpenData disponibles en la página y permite añadir URLs concretas mediante la
 variable INTERVENCIONES_EXTRA_URLS si el Congreso genera enlaces de exportación
 tras aplicar filtros en el navegador.
@@ -22,9 +21,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
 from urllib.request import Request
 
-from congreso_http import DEFAULT_USER_AGENT, InvalidSource, fetch, official_links, stop_downloads, validate_json, validate_resource
+from congreso_http import source_exit_code, SOURCE_FORBIDDEN, DEFAULT_USER_AGENT, InvalidSource, fetch, official_links, stop_downloads, validate_json, validate_resource
 
-SOURCE_PAGE = "https://www.congreso.es/es/busqueda-de-intervenciones"
+SOURCE_PAGE = "https://www.congreso.es/es/opendata/intervenciones"
 OUT_DIR = Path("data/congreso/intervenciones")
 INDEX_FILE = OUT_DIR / "index.json"
 LATEST_FILE = OUT_DIR / "latest.json"
@@ -249,7 +248,7 @@ def main() -> int:
         links = discover_resource_links()
     except (HTTPError, URLError, TimeoutError, InvalidSource) as exc:
         print(f"No se pudo leer la página de intervenciones: {exc}", file=sys.stderr)
-        return 1
+        return source_exit_code(exc)
 
     if not links:
         print("No se descubrieron enlaces oficiales. Posible cambio de página o respuesta inválida; se conservan los datos existentes.", file=sys.stderr)
@@ -257,6 +256,7 @@ def main() -> int:
 
     changed_records: list[dict[str, Any]] = []
     failed_downloads = 0
+    failure_codes = set()
 
     for url in links:
         info = parse_resource_url(url)
@@ -271,6 +271,7 @@ def main() -> int:
         except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, InvalidSource) as exc:
             print(f"No se pudo descargar {url}: {exc}", file=sys.stderr)
             failed_downloads += 1
+            failure_codes.add(source_exit_code(exc))
             if stop_downloads(exc):
                 print("Acceso restringido o límite del proveedor: se detienen las descargas de este bloque.", file=sys.stderr)
                 break
@@ -324,6 +325,8 @@ def main() -> int:
     print(f"Enlaces descubiertos: {len(links)}")
     print(f"Recursos nuevos o actualizados: {len(changed_records)}")
     print(f"Descargas fallidas: {failed_downloads}")
+    if failure_codes == {SOURCE_FORBIDDEN}:
+        return SOURCE_FORBIDDEN
     return 1 if failed_downloads else 0
 
 

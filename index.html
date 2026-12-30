@@ -25,7 +25,8 @@
 <main class="wrap">
   <section id="estado">
     <h2>Estado de los datos</h2>
-    <p class="muted">Este panel intenta leer automáticamente los índices generados en <code>data/congreso</code>. Si todavía no se ha ejecutado el Action, algunas tarjetas aparecerán como pendientes.</p>
+    <p class="muted">Se distingue la disponibilidad de los datos guardados del estado de las fuentes oficiales. Si el Congreso deniega el acceso, los índices históricos siguen disponibles pero no se consideran actualizados.</p>
+    <p id="source-health" role="status" class="muted">Consultando estado de las fuentes…</p>
     <div class="grid" id="status-grid"></div>
   </section>
 
@@ -234,22 +235,66 @@ const blocks = [
   ['Diputados por legislatura', 'data/congreso/diputados/legislaturas/index.json', data => `${data.total_legislatures ?? 0} legislaturas`],
 ];
 const grid = document.querySelector('#status-grid');
-function card(title, body, ok) {
+function card(title, body, status, color) {
   const article = document.createElement('article');
   article.className = 'card';
-  article.innerHTML = `<h3>${title}</h3><p class="muted">${body}</p><span class="status"><span class="dot ${ok ? 'ok' : 'bad'}"></span>${ok ? 'Disponible' : 'Pendiente'}</span>`;
+  const heading = document.createElement('h3');
+  heading.textContent = title;
+  const details = document.createElement('p');
+  details.className = 'muted';
+  details.textContent = body;
+  const label = document.createElement('span');
+  label.className = 'status';
+  const dot = document.createElement('span');
+  dot.className = 'dot ' + color;
+  label.append(dot, document.createTextNode(status));
+  article.append(heading, details, label);
   return article;
 }
-Promise.all(blocks.map(async ([title, url, format]) => {
+async function loadPanel() {
+  let sources = null;
   try {
-    const response = await fetch(url, { cache: 'no-store' });
+    const response = await fetch('data/congreso/health.json', { cache: 'no-store' });
     if (!response.ok) throw new Error(response.status);
-    const data = await response.json();
-    grid.appendChild(card(title, `${format(data)} · ${data.generated_at || data.updated_at || 'sin fecha'}`, true));
+    sources = (await response.json()).sources;
   } catch (error) {
-    grid.appendChild(card(title, `Aún no existe ${url}`, false));
+    // Conservar los índices históricos, incluso si aún no existe el informe.
   }
-}));
+  const health = document.querySelector('#source-health');
+  const states = Object.values(sources || {});
+  if (!states.length) {
+    health.textContent = 'Estado actual de las fuentes desconocido. Las fechas indican la última captura guardada.';
+  } else if (states.some(s => s.status !== 'available')) {
+    health.textContent = 'Actualización incompleta: ' + states.filter(s => s.status === 'blocked').length
+      + ' fuentes bloqueadas (HTTP 403) y ' + states.filter(s => s.status === 'error').length
+      + ' con errores. Los datos históricos siguen disponibles. Consulta health.json para ver el estado y la próxima comprobación.';
+    health.style.color = 'var(--warn)';
+  } else {
+    health.textContent = 'Fuentes consultadas correctamente. Las fechas de los datos cambian solo cuando hay novedades.';
+  }
+  const cards = await Promise.all(blocks.map(async ([title, url, format]) => {
+    try {
+      const response = await fetch(url, { cache: 'no-store' });
+      if (!response.ok) throw new Error(response.status);
+      const data = await response.json();
+      const source = sources?.[url.split('/')[2]];
+      const state = source?.status;
+      const count = data.total_votes ?? data.total_datasets ?? data.total_resources ?? data.total_legislatures ?? data.total_years;
+      let status = 'Histórico; fuente sin verificar';
+      let color = '';
+      if (count === 0) { status = 'Sin datos'; color = 'bad'; }
+      else if (state === 'blocked') { status = 'Histórico · HTTP 403'; color = ''; }
+      else if (state === 'error') { status = 'Histórico · error de captura'; color = 'bad'; }
+      else if (state === 'available' || (title === 'Legislaturas' && states.length && states.every(s => s.status === 'available'))) { status = 'Disponible'; color = 'ok'; }
+      const date = data.generated_at || data.updated_at || 'sin fecha';
+      return card(title, format(data) + ' · Últimos datos: ' + date, status, color);
+    } catch (error) {
+      return card(title, 'No se pudo leer ' + url, 'Pendiente', 'bad');
+    }
+  }));
+  cards.forEach(card => grid.appendChild(card));
+}
+loadPanel();
 </script>
 </body>
 </html>

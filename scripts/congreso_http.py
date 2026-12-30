@@ -13,6 +13,12 @@ from xml.etree import ElementTree
 
 DEFAULT_USER_AGENT = "CongresoOpenData/1.0 (+https://github.com/jalonsomerchan/congreso-opendata)"
 RETRYABLE = {408, 429, 500, 502, 503, 504}
+# Un código reservado y tipado: no se confunde un 403 con errores del programa.
+SOURCE_FORBIDDEN = 77
+
+
+def source_exit_code(exc):
+    return SOURCE_FORBIDDEN if isinstance(exc, HTTPError) and exc.code == 403 else 1
 
 
 class InvalidSource(ValueError):

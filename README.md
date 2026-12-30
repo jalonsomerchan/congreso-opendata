@@ -26,6 +26,7 @@ También puede abrirse directamente desde el repositorio como `index.html`.
 ## Endpoints principales
 
 ```txt
+data/congreso/health.json
 data/congreso/legislaturas.json
 data/congreso/{bloque}/index.json
 data/congreso/{bloque}/latest.json
@@ -93,13 +94,13 @@ El nombre oficial de los ficheros puede cambiar porque incluye timestamp. Para e
 
 ### Intervenciones
 
-El script `scripts/crawl_congreso_intervenciones.py` lee la página pública del buscador de intervenciones:
+El script `scripts/crawl_congreso_intervenciones.py` lee la página oficial de exportaciones Open Data de intervenciones:
 
 ```txt
-https://www.congreso.es/es/busqueda-de-intervenciones
+https://www.congreso.es/es/opendata/intervenciones
 ```
 
-La página funciona como buscador y no siempre expone enlaces OpenData estáticos en el HTML inicial. El crawler:
+El catálogo ofrece exportaciones; el crawler:
 
 - Descubre enlaces JSON, CSV o XML relacionados con intervenciones si aparecen en la página.
 - Los guarda como JSON normalizados con metadatos.
@@ -189,11 +190,13 @@ El workflow `.github/workflows/crawl-congreso-votaciones.yml` ejecuta todos los 
 - Cada 30 minutos con `schedule`.
 - En cada `push` que modifique los scripts o el propio workflow.
 
-Si se generan cambios reales en `data/congreso`, hace commit automático con el usuario `github-actions[bot]`. Cada bloque ejecuta su captura independientemente; un fallo no impide intentar los demás ni guardar los datos válidos. El resumen de Actions indica cuál ha fallado y la ejecución termina en error si alguna fuente no se pudo verificar.
+Si se generan cambios reales en `data/congreso`, hace commit automático con el usuario `github-actions[bot]`. Cada bloque ejecuta su captura independientemente; un fallo no impide intentar los demás ni guardar los datos válidos. El resumen de Actions distingue las fuentes consultadas correctamente, los 403 del proveedor y los fallos reales de captura. Un HTTP 403 se registra como advertencia y actualización incompleta, sin provocar un fallo de la automatización que realiza la comprobación. Los demás errores (incluidas las respuestas inesperadas y los fallos de código) mantienen el resultado de error.
+
+El fichero `data/congreso/health.json` publica el estado por fuente (`available`, `blocked`, `error`), desde cuándo se mantiene, fecha de los últimos datos guardados y, para un 403, fecha de la última comprobación y próxima comprobación. Un bloqueo deja esa fuente en espera seis horas, aunque el workflow sigue ejecutándose cada 30 minutos para las otras fuentes. Una ejecución manual permite comprobar si el acceso oficial se ha restablecido. El estado no modifica los índices históricos ni sus fechas; solo se publica al cambiar o comprobar de nuevo un bloqueo.
 
 ### Fallos de las fuentes
 
-- HTTP 401/403: el servidor del Congreso no autoriza la petición. El crawler no reintenta ni intenta evitar esa restricción; deberá confirmarse una vía oficial de acceso automatizado.
+- HTTP 403: acceso denegado por el servidor oficial. El crawler termina con código reservado 77, sin reintentar ni eludir la restricción. El orquestador espera seis horas y muestra la incidencia en el resumen y en el panel. HTTP 401 y otros errores no se silencian. Para recuperar datos se necesita que el Congreso restablezca el acceso automatizado autorizado.
 - HTTP 429, 408, 5xx transitorios y errores de conexión: hasta dos reintentos, con espera y respetando `Retry-After` (una espera larga se deja para la siguiente ejecución).
 - Sin enlaces o con contenido inválido: no se considera una captura correcta, y se conservan los datos existentes. Se distingue una descarga fallida de una comprobación válida sin cambios.
 - Los índices derivados conservan su fecha mientras su contenido no cambie.

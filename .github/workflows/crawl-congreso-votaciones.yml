@@ -36,6 +36,7 @@ on:
       - "scripts/crawl_congreso_diputados.py"
       - "scripts/build_congreso_indexes.py"
       - "scripts/congreso_http.py"
+      - "scripts/run_congreso_update.py"
       - "tests/**"
 
 permissions:
@@ -71,25 +72,10 @@ jobs:
       - name: Run regression tests
         run: python -m unittest discover -s tests -v
 
-      - name: Crawl votaciones
-        id: votaciones
+      - name: Consultar fuentes del Congreso
+        id: sources
         continue-on-error: true
-        run: python scripts/crawl_congreso_votaciones.py
-
-      - name: Crawl iniciativas
-        id: iniciativas
-        continue-on-error: true
-        run: python scripts/crawl_congreso_iniciativas.py
-
-      - name: Crawl intervenciones
-        id: intervenciones
-        continue-on-error: true
-        run: python scripts/crawl_congreso_intervenciones.py
-
-      - name: Crawl diputados
-        id: diputados
-        continue-on-error: true
-        run: python scripts/crawl_congreso_diputados.py
+        run: python scripts/run_congreso_update.py
 
       - name: Build grouped indexes
         run: python scripts/build_congreso_indexes.py
@@ -105,30 +91,16 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git add data/congreso
-          git commit -m "Actualizar datos Open Data del Congreso"
+          if [ -z "$(git diff --cached --name-only -- data/congreso ':!data/congreso/health.json')" ]; then
+            git commit -m "Registrar disponibilidad de las fuentes del Congreso"
+          else
+            git commit -m "Actualizar datos Open Data del Congreso"
+          fi
           git pull --rebase --autostash
           git push
 
-      - name: Report crawl status
-        if: always()
-        env:
-          VOTACIONES: ${{ steps.votaciones.outcome }}
-          INICIATIVAS: ${{ steps.iniciativas.outcome }}
-          INTERVENCIONES: ${{ steps.intervenciones.outcome }}
-          DIPUTADOS: ${{ steps.diputados.outcome }}
+      - name: Comprobar errores reales de captura
+        if: always() && steps.sources.outcome == 'failure'
         run: |
-          {
-            echo "## Estado de las fuentes"
-            echo "| Bloque | Resultado |"
-            echo "| --- | --- |"
-            echo "| Votaciones | $VOTACIONES |"
-            echo "| Iniciativas | $INICIATIVAS |"
-            echo "| Intervenciones | $INTERVENCIONES |"
-            echo "| Diputados | $DIPUTADOS |"
-            echo ""
-            echo "Los datos existentes se conservan cuando falla una fuente. Los cambios válidos se guardan aunque otro bloque falle."
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$VOTACIONES" != success || "$INICIATIVAS" != success || "$INTERVENCIONES" != success || "$DIPUTADOS" != success ]]; then
-            echo "::error::Actualización incompleta: revisar los bloques fallidos."
-            exit 1
-          fi
+          echo "::error::Fallo real de captura. Consultar el resumen y los registros."
+          exit 1

@@ -77,7 +77,7 @@ class CrawlerTests(unittest.TestCase):
                     index.write_text(saved)
                     latest.write_text(saved)
                     with patch.object(module, "INDEX_FILE", index), patch.object(module, "LATEST_FILE", latest), patch.object(module, discover, return_value=[], side_effect=problem), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                        self.assertEqual(module.main(), 1)
+                        self.assertEqual(module.main(), http.SOURCE_FORBIDDEN if problem is not None else 1)
                     self.assertEqual(index.read_text(), saved)
                     self.assertEqual(latest.read_text(), saved)
 
@@ -89,7 +89,7 @@ class CrawlerTests(unittest.TestCase):
             out = Path(tmp)
             index, latest = out/"index.json", out/"latest.json"
             with patch.object(module, "OUT_DIR", out), patch.object(module, "INDEX_FILE", index), patch.object(module, "LATEST_FILE", latest), patch.object(module, "discover_vote_links", return_value=urls), patch.object(module, "fetch_json", side_effect=[{"valid": [1]}, HTTPError(urls[1], 403, "Forbidden", {}, None)]) as get, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                self.assertEqual(module.main(), 1)
+                self.assertEqual(module.main(), http.SOURCE_FORBIDDEN)
             self.assertEqual(get.call_count, 2)
             result = json.loads(index.read_text())
             self.assertEqual(result["total_votes"], 1)
