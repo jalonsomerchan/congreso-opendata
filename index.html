@@ -286,7 +286,7 @@ async function loadPanel() {
       else if (state === 'blocked') { status = 'Histórico · HTTP 403'; color = ''; }
       else if (state === 'error') { status = 'Histórico · error de captura'; color = 'bad'; }
       else if (state === 'available' || (title === 'Legislaturas' && states.length && states.every(s => s.status === 'available'))) { status = 'Disponible'; color = 'ok'; }
-      const date = data.generated_at || data.updated_at || 'sin fecha';
+      const date = count === 0 ? 'sin capturas' : (data.generated_at || data.updated_at || 'sin fecha');
       return card(title, format(data) + ' · Últimos datos: ' + date, status, color);
     } catch (error) {
       return card(title, 'No se pudo leer ' + url, 'Pendiente', 'bad');

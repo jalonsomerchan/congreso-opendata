@@ -61,6 +61,16 @@ class UpdateTests(unittest.TestCase):
         self.run_update(runner, 7)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_empty_index_has_no_data_date_even_during_cooldown(self):
+        self.run_update(Mock(return_value=SOURCE_FORBIDDEN))
+        (self.data / "intervenciones/index.json").write_text(json.dumps({
+            "generated_at": self.date, "total_resources": 0
+        }))
+        runner = Mock(return_value=SOURCE_FORBIDDEN)
+        _, _, sources = self.run_update(runner, .5)
+        runner.assert_not_called()
+        self.assertIsNone(sources["intervenciones"]["last_data_update"])
+
     def test_manual_run_can_recheck_immediately(self):
         self.run_update(Mock(return_value=SOURCE_FORBIDDEN))
         runner = Mock(return_value=0)

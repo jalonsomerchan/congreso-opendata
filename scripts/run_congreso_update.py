@@ -31,7 +31,10 @@ def read_data_date(block, data_dir):
     path = data_dir / block / "index.json"
     if not path.exists():
         return None
-    return json.loads(path.read_text(encoding="utf-8")).get("generated_at")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if any(data.get(key) == 0 for key in ("total_votes", "total_datasets", "total_resources")):
+        return None
+    return data.get("generated_at")
 
 
 def retry_due(previous, now, manual=False):
@@ -77,7 +80,7 @@ def orchestrate(*, path=HEALTH, data_dir=DATA, runner=run_block, now=None, manua
     for block in BLOCKS:
         old = previous.get(block, {})
         if not retry_due(old, now, manual):
-            sources[block] = old
+            sources[block] = {**old, "last_data_update": read_data_date(block, data_dir)}
             rows.append((block, "Bloqueado previamente (HTTP 403). Descarga aplazada."))
             continue
         code = runner(block)
